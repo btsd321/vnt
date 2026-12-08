@@ -85,7 +85,7 @@ export const configHelp = {
   transport_profile: {
     param: "transport_profile",
     summary: "选择链路与传输的总体偏好。",
-    usage: "auto 保持现有行为；throughput 目前与 auto 使用相同的路径选择（预留吞吐偏好，实际收益来自 QUIC 窗口与 BBR）；stability 优先服务端中继，中继不可用时回退；relay_only 只允许服务端中继，中继不可用时严格失败而不回退直连。",
+    usage: "auto 保持现有行为；throughput 只用 UDP 打洞（会覆盖 punch_model 中仅允许 TCP 的规则）以避免 TCP-in-TCP，直连不可用时回退中继，中继也不可用则无法连通；stability 优先服务端中继，中继不可用时回退；relay_only 只允许服务端中继，中继不可用时严格失败而不回退直连。",
     format: "auto / throughput / stability / relay_only；默认 auto。",
     example: 'transport_profile = "throughput"',
   },

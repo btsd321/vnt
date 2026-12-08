@@ -8,6 +8,7 @@ use crate::protocol::client_message::{
 use crate::protocol::ip_packet_protocol::{HEAD_LENGTH, MsgType, NetPacket};
 use crate::protocol::transmission::TransmissionBytes;
 use crate::runtime_config::RuntimePolicyStore;
+use crate::transport_profile::TransportProfile;
 use crate::tunnel_core::outbound::BasicOutbound;
 use crate::tunnel_core::p2p::node_info::NodeInfoMap;
 use crate::tunnel_core::p2p::route_table::RouteTable;
@@ -86,7 +87,10 @@ pub async fn punch_task(
             .into_iter()
             .filter_map(|dest_ip| {
                 let mut punch_info = (ctx.punch_info_getter)(dest_ip)?;
-                let missing = route_table.missing_punch_policies(&dest_ip, &punch_info.punch_model);
+                let missing = filter_punch_policies(
+                    ctx.policy.load().transport_profile,
+                    route_table.missing_punch_policies(&dest_ip, &punch_info.punch_model),
+                );
                 if !has_any_punch_policy(&missing) {
                     return None;
                 }
@@ -220,7 +224,9 @@ impl NatPuncher {
         punch_info: &PunchInfo,
     ) -> Option<(PunchModel, PunchPolicySet)> {
         let policy = self.policy.load();
-        effective_punch_model(&policy.punch_model, dest_ip, punch_info.punch_model.clone())
+        let (model, policies) =
+            effective_punch_model(&policy.punch_model, dest_ip, punch_info.punch_model.clone())?;
+        apply_transport_profile(model, policies, policy.transport_profile)
     }
     fn spawn_punch(
         &self,
@@ -324,7 +330,10 @@ pub async fn gossip_punch_task(
             let Some(mut self_info) = (ctx.punch_info_getter)(dest_ip) else {
                 continue;
             };
-            let missing = route_table.missing_punch_policies(&dest_ip, &self_info.punch_model);
+            let missing = filter_punch_policies(
+                ctx.policy.load().transport_profile,
+                route_table.missing_punch_policies(&dest_ip, &self_info.punch_model),
+            );
             if !has_any_punch_policy(&missing) {
                 continue;
             }
@@ -360,6 +369,31 @@ fn effective_punch_model(
         .then(|| (local_model & peer_model, effective_policies))
 }
 
+/// 按传输策略裁剪打洞方式：`throughput` 只保留 UDP，避免 TCP-in-TCP。
+fn filter_punch_policies(profile: TransportProfile, policies: PunchPolicySet) -> PunchPolicySet {
+    if profile == TransportProfile::Throughput {
+        udp_only_policies(&policies)
+    } else {
+        policies
+    }
+}
+
+/// 返回裁剪后的打洞模型与策略。`PunchModel` 是策略集合的合取，
+/// 不能从 `empty()` 逐个 `and` 构造，否则会得到“不允许任何策略”的模型；
+/// 这里用 `&` 生成只允许 UDP 的交集模型。
+fn apply_transport_profile(
+    model: PunchModel,
+    policies: PunchPolicySet,
+    profile: TransportProfile,
+) -> Option<(PunchModel, PunchPolicySet)> {
+    if profile != TransportProfile::Throughput {
+        return Some((model, policies));
+    }
+    let udp_only = udp_only_policies(&policies);
+    has_any_punch_policy(&udp_only)
+        .then(|| (udp_only.clone() & PunchPolicySet::all(), udp_only))
+}
+
 fn intersect_punch_policies(left: &PunchPolicySet, right: &PunchPolicySet) -> PunchPolicySet {
     let mut intersection = PunchPolicySet::empty();
     for policy in PUNCH_POLICIES {
@@ -376,9 +410,53 @@ fn has_any_punch_policy(policies: &PunchPolicySet) -> bool {
         .any(|policy| policies.is_match(policy))
 }
 
+/// 只保留 UDP 打洞方式；`throughput` 用它避免 TCP-in-TCP。
+fn udp_only_policies(policies: &PunchPolicySet) -> PunchPolicySet {
+    let mut udp_only = PunchPolicySet::empty();
+    for policy in [PunchPolicy::IPv4Udp, PunchPolicy::IPv6Udp] {
+        if policies.is_match(policy) {
+            udp_only.or(policy);
+        }
+    }
+    udp_only
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn udp_only_policies_drop_tcp_holes() {
+        let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp | PunchPolicy::IPv6Udp;
+        let filtered = udp_only_policies(&mixed);
+        assert!(!filtered.is_match(PunchPolicy::IPv4Tcp));
+        assert!(filtered.is_match(PunchPolicy::IPv4Udp));
+        assert!(filtered.is_match(PunchPolicy::IPv6Udp));
+
+        let tcp_only = PunchPolicy::IPv4Tcp | PunchPolicy::IPv6Tcp;
+        assert!(!has_any_punch_policy(&udp_only_policies(&tcp_only)));
+    }
+
+    #[test]
+    fn throughput_profile_rebuilds_a_udp_only_punch_model() {
+        let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp;
+        let model = mixed.clone() & PunchPolicySet::all();
+        let (model, policies) =
+            apply_transport_profile(model, mixed, TransportProfile::Throughput).unwrap();
+        assert!(policies.is_match(PunchPolicy::IPv4Udp));
+        assert!(!policies.is_match(PunchPolicy::IPv4Tcp));
+        assert!(model.is_match(PunchPolicy::IPv4Udp));
+        assert!(!model.is_match(PunchPolicy::IPv4Tcp));
+
+        let tcp_only = PunchPolicy::IPv4Tcp | PunchPolicy::IPv6Tcp;
+        let model = tcp_only.clone() & PunchPolicySet::all();
+        assert!(apply_transport_profile(model, tcp_only, TransportProfile::Throughput).is_none());
+
+        let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp;
+        let model = mixed.clone() & PunchPolicySet::all();
+        let (model, _) = apply_transport_profile(model, mixed, TransportProfile::Auto).unwrap();
+        assert!(model.is_match(PunchPolicy::IPv4Tcp));
+    }
 
     #[test]
     fn both_ip_directions_are_candidates_but_self_is_not() {
