@@ -32,6 +32,28 @@ use tcp_ip::{IpStackConfig, IpStackRecv};
 
 const MAX_QUIC_PAYLOAD: u16 = 1300;
 
+#[derive(Clone, Copy)]
+struct TunnelTransportWindows {
+    receive: u64,
+    stream_receive: u64,
+    send: u64,
+}
+
+/// 客户端：高 RTT/丢包链路上优先保证单流吞吐。
+const CLIENT_WINDOWS: TunnelTransportWindows = TunnelTransportWindows {
+    receive: 32 * 1024 * 1024,
+    stream_receive: 16 * 1024 * 1024,
+    send: 32 * 1024 * 1024,
+};
+
+/// P2P 服务端会接受未认证的入站 QUIC 连接，窗口保持有界，
+/// 避免远端通过多个连接放大常驻内存。
+const SERVER_WINDOWS: TunnelTransportWindows = TunnelTransportWindows {
+    receive: 8 * 1024 * 1024,
+    stream_receive: 4 * 1024 * 1024,
+    send: 8 * 1024 * 1024,
+};
+
 pub(crate) struct QuicTunnelConfig {
     pub mtu: u16,
     pub password: String,
@@ -132,7 +154,7 @@ async fn create_quic_endpoint(
         .map_err(|e| anyhow::anyhow!("QUIC TLS config error: {:?}", e))?;
     let mut server_config = quinn::ServerConfig::with_crypto(Arc::new(server_crypto));
     let mut server_transport = TransportConfig::default();
-    server_transport.mtu_discovery_config(Some(mtu_discovery_config()));
+    apply_tunnel_transport(&mut server_transport, SERVER_WINDOWS)?;
     server_config.transport_config(Arc::new(server_transport));
     // 替换运行时
     let runtime = default_runtime().ok_or_else(|| io::Error::other("no async runtime found"))?;
@@ -168,17 +190,40 @@ fn mtu_discovery_config() -> MtuDiscoveryConfig {
 
 fn build_transport_config() -> anyhow::Result<Arc<TransportConfig>> {
     let mut transport = TransportConfig::default();
+    apply_tunnel_transport(&mut transport, CLIENT_WINDOWS)?;
+    Ok(Arc::new(transport))
+}
+
+/// 客户端与 P2P 服务端共用同一套传输参数，窗口大小按角色传入。
+/// 连接级接收窗口由该连接上的所有流共享：单流实际可用上限约为
+/// `min(stream_receive, receive / 并发流数)`，不要假设单流能拿满
+/// `stream_receive`。
+fn apply_tunnel_transport(
+    transport: &mut TransportConfig,
+    windows: TunnelTransportWindows,
+) -> anyhow::Result<()> {
     transport.mtu_discovery_config(Some(mtu_discovery_config()));
     transport.congestion_controller_factory(Arc::new(BbrConfig::default()));
     transport.keep_alive_interval(Some(Duration::from_secs(5)));
-
     transport.max_idle_timeout(Some(
         Duration::from_secs(10)
             .try_into()
             .context("invalid QUIC idle timeout")?,
     ));
-
-    Ok(Arc::new(transport))
+    transport.receive_window(
+        windows
+            .receive
+            .try_into()
+            .context("invalid QUIC receive window")?,
+    );
+    transport.stream_receive_window(
+        windows
+            .stream_receive
+            .try_into()
+            .context("invalid QUIC stream receive window")?,
+    );
+    transport.send_window(windows.send);
+    Ok(())
 }
 
 async fn ip_stack_recv_task(
@@ -212,5 +257,17 @@ async fn ip_stack_recv_task(
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_transport_config;
+
+    /// 仅验证窗口/超时参数能通过 VarInt 转换；真实窗口是否生效需要
+    /// 双端 QUIC 集成测试，当前不做。
+    #[test]
+    fn tunnel_transport_parameters_are_valid() {
+        assert!(build_transport_config().is_ok());
     }
 }
