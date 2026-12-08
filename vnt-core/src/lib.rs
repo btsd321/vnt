@@ -14,6 +14,7 @@ pub mod protocol;
 #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "tvos")))]
 mod system_subnet_routes;
 pub mod tls;
+pub mod transport_profile;
 pub(crate) mod tun;
 pub mod tunnel_core;
 pub mod utils;

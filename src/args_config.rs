@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use vnt_core::context::config::{Config, DeviceMode, PeerAddress, PunchRule, TurnRule, VirtualIp};
 use vnt_core::nat::{NetInput, SubnetMapping};
 use vnt_core::tls::verifier::CertValidationMode;
+use vnt_core::transport_profile::{PreferTransport, TransportProfile};
 use vnt_core::tunnel_core::server::transport::config::ProtocolAddress;
 use vnt_ipc as vnt_core;
 use vnt_ipc::port_mapping::PortMapping;
@@ -42,6 +43,8 @@ pub struct FileConfig {
     pub rtx: Option<bool>,
     pub compress: Option<bool>,
     pub fec: Option<bool>,
+    pub transport_profile: Option<TransportProfile>,
+    pub prefer_transport: Option<PreferTransport>,
     pub input: Option<Vec<NetInput>>,
     pub subnet_mapping: Option<Vec<SubnetMapping>>,
     pub output: Option<Vec<Ipv4Net>>,
@@ -463,6 +466,8 @@ fn build_from_args_and_file(args: Args, file: FileConfig) -> anyhow::Result<(Con
         rtx: args.rtx || file.rtx.unwrap_or(false),
         compress: args.compress || file.compress.unwrap_or(false),
         fec: args.fec || file.fec.unwrap_or(false),
+        transport_profile: file.transport_profile.unwrap_or_default(),
+        prefer_transport: file.prefer_transport.unwrap_or_default(),
         device_id,
         device_name: args
             .device_name
@@ -530,6 +535,8 @@ fn build_from_args_only(args: Args) -> anyhow::Result<(Config, CtrlConfig)> {
         subnet_mapping: args.subnet_mapping,
         compress: args.compress,
         fec: args.fec,
+        transport_profile: TransportProfile::default(),
+        prefer_transport: PreferTransport::default(),
         device_id,
         device_name: args.device_name.unwrap_or_else(default_hostname),
         tun_name: args.tun_name,
@@ -600,6 +607,8 @@ fn build_from_file_only(file: FileConfig) -> anyhow::Result<(Config, CtrlConfig)
         subnet_mapping: file.subnet_mapping.unwrap_or_default(),
         compress: file.compress.unwrap_or(false),
         fec: file.fec.unwrap_or(false),
+        transport_profile: file.transport_profile.unwrap_or_default(),
+        prefer_transport: file.prefer_transport.unwrap_or_default(),
         device_id,
         device_name: file.device_name.clone().unwrap_or_else(default_hostname),
         tun_name: file.tun_name.clone(),
@@ -730,6 +739,12 @@ server = ["{example_protocol}://1.2.3.4:29872"]
 
 # 是否启用 FEC 前向纠错，损失一定带宽来提升网络稳定性(默认 false,设置为true时开启)
 # fec = false
+
+# 传输策略：auto（默认，保持现有行为）/ throughput（吞吐优先）/ stability（低抖动优先）/ relay_only（仅服务器中继）
+# transport_profile = "auto"
+
+# 传输层覆盖：auto（默认，跟随传输策略）/ quic / tcp
+# prefer_transport = "auto"
 
 # 是否关闭自动 P2P 打洞 (默认 false；显式 peer_address 仍可直连)
 # no_punch = false

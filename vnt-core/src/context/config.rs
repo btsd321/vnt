@@ -2,6 +2,7 @@ use crate::crypto::PacketCrypto;
 use crate::nat::{NetInput, SubnetMapping};
 use crate::port_mapping::PortMapping;
 use crate::tls::verifier::CertValidationMode;
+use crate::transport_profile::{PreferTransport, TransportProfile};
 #[cfg(not(feature = "dynamic-http"))]
 use crate::tunnel_core::server::transport::config::ProtocolType;
 use crate::tunnel_core::server::transport::config::{ConnectRegConfig, ProtocolAddress};
@@ -551,6 +552,10 @@ pub struct Config {
     pub compress: bool,
     pub rtx: bool,
     pub fec: bool,
+    /// 传输策略偏好；服务端中继可用性通过 `transport_profile::EffectiveTransport` 解析。
+    pub transport_profile: TransportProfile,
+    /// 传输层覆盖项，`auto` 表示跟随 `transport_profile`。
+    pub prefer_transport: PreferTransport,
     pub input: Vec<NetInput>,
     pub subnet_mapping: Vec<SubnetMapping>,
     pub output: Vec<Ipv4Net>,
@@ -742,6 +747,18 @@ impl Config {
                 table.insert(key.into(), value.into());
             }
         }
+        if self.transport_profile != TransportProfile::default() {
+            table.insert(
+                "transport_profile".into(),
+                self.transport_profile.to_string().into(),
+            );
+        }
+        if self.prefer_transport != PreferTransport::default() {
+            table.insert(
+                "prefer_transport".into(),
+                self.prefer_transport.to_string().into(),
+            );
+        }
         if let Some(event_script) = &self.event_script {
             table.insert("event_script".into(), event_script.clone().into());
         }
@@ -844,6 +861,10 @@ impl Config {
         #[cfg(not(feature = "quic"))]
         if self.rtx || !self.port_mapping.is_empty() || self.allow_port_mapping {
             bail!("rtx, port_mapping and allow_mapping require a build with QUIC enabled");
+        }
+        #[cfg(not(feature = "quic"))]
+        if self.prefer_transport == PreferTransport::Quic {
+            bail!("prefer_transport = quic requires a build with QUIC enabled");
         }
         #[cfg(not(feature = "fec"))]
         if self.fec {
@@ -1168,6 +1189,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn transport_profile_is_rendered_only_when_not_default() {
+        let mut config = Config {
+            network_code: "net".into(),
+            device_id: "device".into(),
+            ..Default::default()
+        };
+        let text = config.to_toml_string();
+        assert!(!text.contains("transport_profile"));
+        assert!(!text.contains("prefer_transport"));
+
+        config.transport_profile = TransportProfile::RelayOnly;
+        config.prefer_transport = PreferTransport::Quic;
+        let text = config.to_toml_string();
+        assert!(text.contains("transport_profile = \"relay_only\""), "{text}");
+        assert!(text.contains("prefer_transport = \"quic\""), "{text}");
+    }
+
     #[cfg(not(feature = "quic"))]
     #[test]
     fn quic_free_build_rejects_quic_configuration() {
@@ -1203,6 +1242,15 @@ mod tests {
                 .contains("port_mapping")
         );
         config.port_mapping.clear();
+        config.prefer_transport = PreferTransport::Quic;
+        assert!(
+            config
+                .check()
+                .unwrap_err()
+                .to_string()
+                .contains("prefer_transport")
+        );
+        config.prefer_transport = PreferTransport::Auto;
         assert!(config.check().is_ok());
     }
 

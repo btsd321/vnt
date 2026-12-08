@@ -1563,6 +1563,8 @@ fn parse_config_from_json(json_str: &str, managed: bool) -> anyhow::Result<Confi
         allow_wireguard: cfg.allow_wireguard,
         rtx: cfg.rtx,
         compress: cfg.compress,
+        transport_profile: Default::default(),
+        prefer_transport: Default::default(),
         device_id,
         device_name,
         tun_name: cfg.tun_name,

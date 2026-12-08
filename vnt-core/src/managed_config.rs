@@ -503,7 +503,15 @@ fn parse_envelope_config(update: &SubscriptionConfigEnvelope) -> EnvelopeConfig 
         log::warn!("订阅信封配置不是合法 TOML，仅使用其中的身份与 IP 字段: {error}");
         toml::Table::new()
     });
-    let present: HashSet<String> = table.keys().cloned().collect();
+    let mut present: HashSet<String> = table.keys().cloned().collect();
+    let transport_profile = parse_typed(&table, "transport_profile");
+    if table.contains_key("transport_profile") && transport_profile.is_none() {
+        present.remove("transport_profile");
+    }
+    let prefer_transport = parse_typed(&table, "prefer_transport");
+    if table.contains_key("prefer_transport") && prefer_transport.is_none() {
+        present.remove("prefer_transport");
+    }
     let config = Config {
         network_code: update.network_code.clone(),
         device_id: update.device_id.clone(),
@@ -532,6 +540,8 @@ fn parse_envelope_config(update: &SubscriptionConfigEnvelope) -> EnvelopeConfig 
         punch_model: parse_typed_list(&table, "punch_model"),
         udp_stun: parse_envelope_string_list(&table, "udp_stun"),
         tcp_stun: parse_envelope_string_list(&table, "tcp_stun"),
+        transport_profile: transport_profile.unwrap_or_default(),
+        prefer_transport: prefer_transport.unwrap_or_default(),
         input: parse_typed_list(&table, "input"),
         // 重建类字段：出现即触发实例重建（密码/证书/出口网卡/隧道监听/
         // 设备模式/映射表）。event_script 服务端禁止下发，保持本地配置
@@ -739,6 +749,45 @@ pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_transport_profile_overlays_only_valid_present_fields() {
+        use crate::transport_profile::{PreferTransport, TransportProfile};
+        let local = Config {
+            transport_profile: TransportProfile::RelayOnly,
+            prefer_transport: PreferTransport::Tcp,
+            ..Config::default()
+        };
+        for (toml, profile, prefer) in [
+            (
+                "transport_profile='stability'\nprefer_transport='quic'",
+                TransportProfile::Stability,
+                PreferTransport::Quic,
+            ),
+            (
+                "transport_profile='throughput'",
+                TransportProfile::Throughput,
+                PreferTransport::Tcp,
+            ),
+            ("", TransportProfile::RelayOnly, PreferTransport::Tcp),
+            (
+                "transport_profile='fast'\nprefer_transport='udp'",
+                TransportProfile::RelayOnly,
+                PreferTransport::Tcp,
+            ),
+        ] {
+            let mut update = envelope(2);
+            update.toml = toml.to_string();
+            let parsed = parse_envelope_config(&update);
+            let merged = crate::network_info::merge_present_config(
+                local.clone(),
+                &parsed.config,
+                &parsed.present,
+            );
+            assert_eq!(merged.transport_profile, profile, "{toml}");
+            assert_eq!(merged.prefer_transport, prefer, "{toml}");
+        }
+    }
 
     #[test]
     fn subscription_dns_fields_preserve_order_and_explicit_defaults() {

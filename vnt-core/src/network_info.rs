@@ -71,6 +71,8 @@ pub fn merge_present_config(
     overlay!("allow_wireguard", allow_wireguard);
     overlay!("udp_stun", udp_stun);
     overlay!("tcp_stun", tcp_stun);
+    overlay!("transport_profile", transport_profile);
+    overlay!("prefer_transport", prefer_transport);
     // 网络类（虚拟地址之外的入站路由配置）
     overlay!("input", input);
     // 重建类（触发实例重建后生效）

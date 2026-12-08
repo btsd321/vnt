@@ -186,6 +186,8 @@ impl NetworkManager {
         self.config.allow_wireguard = change.config.allow_wireguard;
         self.config.udp_stun = change.config.udp_stun.clone();
         self.config.tcp_stun = change.config.tcp_stun.clone();
+        self.config.transport_profile = change.config.transport_profile;
+        self.config.prefer_transport = change.config.prefer_transport;
         true
     }
 
@@ -680,6 +682,8 @@ fn policy_fields_differ(current: &Config, target: &Config) -> bool {
         || current.allow_wireguard != target.allow_wireguard
         || current.udp_stun != target.udp_stun
         || current.tcp_stun != target.tcp_stun
+        || current.transport_profile != target.transport_profile
+        || current.prefer_transport != target.prefer_transport
 }
 
 /// 重建实例字段差分：没有运行期应用路径、必须重建 NetworkManager 的字段集合。
@@ -773,6 +777,14 @@ mod tests {
 
         let mut target = current.clone();
         target.turn = vec!["10.26.0.0/24,10.26.0.1".parse().unwrap()];
+        assert!(policy_fields_differ(&current, &target));
+
+        let mut target = current.clone();
+        target.transport_profile = crate::transport_profile::TransportProfile::RelayOnly;
+        assert!(policy_fields_differ(&current, &target));
+
+        let mut target = current.clone();
+        target.prefer_transport = crate::transport_profile::PreferTransport::Quic;
         assert!(policy_fields_differ(&current, &target));
     }
 

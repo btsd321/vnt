@@ -38,6 +38,7 @@ use vnt_core::nat::{NetInput, SubnetMapping};
 use vnt_core::network_info::{ChangeOutcome, RuntimeChangeManager, RuntimeEvent};
 use vnt_core::port_mapping::PortMapping;
 use vnt_core::tls::verifier::CertValidationMode;
+use vnt_core::transport_profile::{PreferTransport, TransportProfile};
 use vnt_core::tunnel_core::server::transport::config::ProtocolAddress;
 
 const CONFIG_DIR: &str = "vnt_config";
@@ -537,6 +538,10 @@ pub struct StartConfig {
     pub rtx: bool,
     #[serde(default)]
     pub fec: bool,
+    #[serde(default)]
+    pub transport_profile: Option<TransportProfile>,
+    #[serde(default)]
+    pub prefer_transport: Option<PreferTransport>,
     #[serde(default)]
     pub input: Vec<NetInput>,
     #[serde(default)]
@@ -2678,6 +2683,8 @@ fn convert_config(cfg: StartConfig) -> anyhow::Result<CoreConfig> {
         }
     }
     let dns = parse_dns_servers(&cfg.dns)?;
+    let transport_profile = cfg.transport_profile.unwrap_or_default();
+    let prefer_transport = cfg.prefer_transport.unwrap_or_default();
     Ok(CoreConfig {
         server_addr: server_addrs,
         peer_address,
@@ -2691,6 +2698,8 @@ fn convert_config(cfg: StartConfig) -> anyhow::Result<CoreConfig> {
         allow_wireguard: cfg.allow_wireguard,
         rtx: cfg.rtx,
         compress: cfg.compress,
+        transport_profile,
+        prefer_transport,
         device_id,
         device_name,
         tun_name: cfg.tun_name,
@@ -3274,6 +3283,8 @@ config_name = "local-label"
             compress: false,
             rtx: false,
             fec: false,
+            transport_profile: None,
+            prefer_transport: None,
             input: Vec::new(),
             subnet_mapping: Vec::new(),
             output: Vec::new(),
@@ -3312,6 +3323,33 @@ network_code = "test"
 
         let legacy_false: StartConfig = toml::from_str(&format!("{base}no_tun = false\n")).unwrap();
         assert!(legacy_false.validate().is_ok());
+    }
+
+    #[test]
+    fn transport_profile_is_parsed_from_config_and_converted() {
+        let base = r#"server = ["quic://127.0.0.1:29872"]
+network_code = "test"
+"#;
+        let cfg: StartConfig = toml::from_str(&format!(
+            "{base}transport_profile = \"stability\"\nprefer_transport = \"quic\"\n"
+        ))
+        .unwrap();
+        assert!(cfg.validate().is_ok());
+        let core = convert_config(cfg).unwrap();
+        assert_eq!(core.transport_profile, TransportProfile::Stability);
+        assert_eq!(core.prefer_transport, PreferTransport::Quic);
+
+        let default_cfg: StartConfig = toml::from_str(base).unwrap();
+        let core = convert_config(default_cfg).unwrap();
+        assert_eq!(core.transport_profile, TransportProfile::Auto);
+        assert_eq!(core.prefer_transport, PreferTransport::Auto);
+
+        assert!(
+            toml::from_str::<StartConfig>(&format!("{base}transport_profile = \"fast\"\n")).is_err()
+        );
+        assert!(
+            toml::from_str::<StartConfig>(&format!("{base}prefer_transport = \"udp\"\n")).is_err()
+        );
     }
 
     #[test]
