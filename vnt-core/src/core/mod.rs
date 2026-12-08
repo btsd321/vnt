@@ -328,6 +328,7 @@ impl NetworkManager {
             p2p_socket.clone(),
             packet_crypto.clone(),
             runtime_policy.clone(),
+            app_state.server_info_collection.clone(),
         );
         if p2p_socket.is_some() {
             task_group.spawn(node_announcement_task(

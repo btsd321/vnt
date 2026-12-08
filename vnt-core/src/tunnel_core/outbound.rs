@@ -8,6 +8,9 @@ use crate::protocol::control_message::SelectiveBroadcast;
 use crate::protocol::ip_packet_protocol::{HEAD_LENGTH, MsgType, NetPacket};
 use crate::protocol::transmission::TransmissionBytes;
 use crate::runtime_config::RuntimePolicyStore;
+use crate::transport_profile::{
+    EffectiveTransport, PreferTransport, RelayAvailability, TransportProfile,
+};
 use crate::tunnel_core::p2p::outbound::P2pOutbound;
 use crate::tunnel_core::p2p::route_table::Route;
 use crate::tunnel_core::server::outbound::ServerOutbound;
@@ -85,12 +88,36 @@ fn relay_msg_type_for(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RelayDecision {
+    /// 按现有路由策略选择直连、对等中继或服务端。
+    Auto,
+    /// 只走服务端中继；失败时 relay_only 严格失败，stability 回退。
+    ForceServer,
+    /// relay_only 且服务端中继不可用：丢弃数据包，禁止回退到直连/对等中继。
+    Blocked,
+}
+
+fn relay_decision(profile: TransportProfile, availability: RelayAvailability) -> RelayDecision {
+    let effective = EffectiveTransport::resolve(profile, PreferTransport::Auto, availability);
+    if effective.blocked {
+        RelayDecision::Blocked
+    } else if effective.profile == TransportProfile::RelayOnly
+        || (effective.profile == TransportProfile::Stability && effective.relay_available)
+    {
+        RelayDecision::ForceServer
+    } else {
+        RelayDecision::Auto
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct BasicOutbound {
     server_outbound: ServerOutbound,
     p2p_outbound: Option<P2pOutbound>,
     packet_crypto: PacketCrypto,
     policy: RuntimePolicyStore,
+    server_info: ServerInfoCollection,
     graph_seen: GraphSeen,
     broadcast_seen: BroadcastSeen,
 }
@@ -101,15 +128,29 @@ impl BasicOutbound {
         p2p_outbound: Option<P2pOutbound>,
         packet_crypto: PacketCrypto,
         policy: RuntimePolicyStore,
+        server_info: ServerInfoCollection,
     ) -> Self {
         Self {
             server_outbound,
             p2p_outbound,
             packet_crypto,
             policy,
+            server_info,
             graph_seen: Arc::new(Mutex::new(HashMap::new())),
             broadcast_seen: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    /// 当前生效的中继决策；`auto`/`throughput` 直接短路，避免热路径上的聚合查询。
+    fn relay_decision_now(&self) -> RelayDecision {
+        let profile = self.policy.load().transport_profile;
+        if matches!(
+            profile,
+            TransportProfile::Auto | TransportProfile::Throughput
+        ) {
+            return RelayDecision::Auto;
+        }
+        relay_decision(profile, self.server_info.relay_availability())
     }
 
     /// 获取加密保留空间大小
@@ -155,6 +196,12 @@ impl BasicOutbound {
         exclude: Option<&RouteKey>,
     ) -> anyhow::Result<bool> {
         let policy = self.policy.load();
+        let profile = policy.transport_profile;
+        let decision = self.relay_decision_now();
+        if decision == RelayDecision::Blocked {
+            log::debug!("relay_only 且服务端中继不可用，丢弃到 {dest} 的数据包");
+            return Ok(false);
+        }
         let preferred = preferred_turn(net, &policy.turn, &dest);
         let selected_p2p = self.p2p_outbound.as_ref().and_then(|p2p| match preferred {
             Some(PreferredTurn::Peer(turn_ip)) => {
@@ -165,20 +212,36 @@ impl BasicOutbound {
         });
 
         let packet = packet.into_bytes();
+        let mut server_send_failed = false;
+        if decision == RelayDecision::ForceServer {
+            if self.server_outbound.exists_route(&dest) {
+                match self.server_outbound.send_raw(dest, packet.clone()).await {
+                    Ok(()) => return Ok(true),
+                    Err(error) if profile == TransportProfile::Stability => {
+                        server_send_failed = true;
+                        log::warn!("服务端中继发送失败，stability 回退到其他路径: {error:#}");
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else if profile == TransportProfile::RelayOnly {
+                log::debug!("relay_only 且无服务端路由，丢弃到 {dest} 的数据包");
+                return Ok(false);
+            }
+        }
         if let Some(p2p) = self.p2p_outbound.as_ref() {
             if preferred == Some(PreferredTurn::Server) {
-                if self.server_outbound.exists_route(&dest) {
-                    self.server_outbound.send_raw(dest, packet).await?;
-                    return Ok(true);
+                if server_send_failed || !self.server_outbound.exists_route(&dest) {
+                    return Ok(false);
                 }
-                return Ok(false);
+                self.server_outbound.send_raw(dest, packet).await?;
+                return Ok(true);
             }
             if let Some(route) = selected_p2p {
                 p2p.send_raw_to(packet, &route.route_key()).await?;
                 return Ok(true);
             }
         }
-        if self.server_outbound.exists_route(&dest) {
+        if !server_send_failed && self.server_outbound.exists_route(&dest) {
             self.server_outbound.send_raw(dest, packet).await?;
             return Ok(true);
         }
@@ -367,6 +430,12 @@ impl BasicOutbound {
         let target_set = targets.iter().copied().collect::<HashSet<_>>();
         let full_server_coverage =
             !exact_scope && !target_set.is_empty() && target_set.is_subset(&server_union);
+        // 中继优先/仅中继策略下不允许广播走直连或对等中继，只保留服务端覆盖路径。
+        let (direct, paths) = if self.relay_decision_now() == RelayDecision::Auto {
+            (direct, paths)
+        } else {
+            (HashMap::new(), HashMap::new())
+        };
         if full_server_coverage {
             return self
                 .distribute_with_full_server_coverage(net, packet, targets, direct, ingress_peer)
@@ -974,6 +1043,49 @@ mod tests {
         assert!(!entry.delivered);
         entry.delivered = true;
         assert!(entry.delivered);
+    }
+
+    #[test]
+    fn relay_decision_respects_strict_profile_and_availability() {
+        use crate::transport_profile::{RelayAvailability, TransportProfile};
+
+        for (availability, expected) in [
+            (RelayAvailability::Denied, RelayDecision::Blocked),
+            (RelayAvailability::Allowed, RelayDecision::ForceServer),
+            (RelayAvailability::Unknown, RelayDecision::ForceServer),
+        ] {
+            assert_eq!(
+                relay_decision(TransportProfile::RelayOnly, availability),
+                expected,
+                "relay_only {availability:?}"
+            );
+        }
+
+        for (availability, expected) in [
+            (RelayAvailability::Allowed, RelayDecision::ForceServer),
+            (RelayAvailability::Unknown, RelayDecision::ForceServer),
+            (RelayAvailability::Denied, RelayDecision::Auto),
+        ] {
+            assert_eq!(
+                relay_decision(TransportProfile::Stability, availability),
+                expected,
+                "stability {availability:?}"
+            );
+        }
+
+        for profile in [TransportProfile::Auto, TransportProfile::Throughput] {
+            for availability in [
+                RelayAvailability::Unknown,
+                RelayAvailability::Allowed,
+                RelayAvailability::Denied,
+            ] {
+                assert_eq!(
+                    relay_decision(profile, availability),
+                    RelayDecision::Auto,
+                    "{profile:?} {availability:?}"
+                );
+            }
+        }
     }
 }
 
