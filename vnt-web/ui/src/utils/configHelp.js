@@ -82,6 +82,20 @@ export const configHelp = {
     format: "IP:端口；IPv6 必须使用方括号。双地址必须使用相同端口，0 表示自动分配。",
     example: '192.168.1.10:29873 / [2001:db8::10]:29873',
   },
+  transport_profile: {
+    param: "transport_profile",
+    summary: "选择链路与传输的总体偏好。",
+    usage: "auto 保持现有行为；throughput 目前与 auto 使用相同的路径选择（预留吞吐偏好，实际收益来自 QUIC 窗口与 BBR）；stability 优先服务端中继，中继不可用时回退；relay_only 只允许服务端中继，中继不可用时严格失败而不回退直连。",
+    format: "auto / throughput / stability / relay_only；默认 auto。",
+    example: 'transport_profile = "throughput"',
+  },
+  prefer_transport: {
+    param: "prefer_transport",
+    summary: "传输层覆盖项，预留给后续版本。",
+    usage: "当前只做配置保存与校验，尚不改变传输选择；auto 表示跟随 transport_profile。",
+    format: "auto / quic / tcp；默认 auto。",
+    example: 'prefer_transport = "quic"',
+  },
   rtx: {
     param: "rtx",
     summary: "使用带重传能力的 QUIC 增强通道降低丢包。",

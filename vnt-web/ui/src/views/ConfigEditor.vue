@@ -43,6 +43,17 @@ const deviceModeOptions = [
   { value: "tun", label: "TUN(三层)" },
   { value: "tap", label: "TAP(二层)" },
 ];
+const transportProfileOptions = [
+  { value: "auto", label: "自动(默认)" },
+  { value: "throughput", label: "吞吐优先" },
+  { value: "stability", label: "低抖动优先" },
+  { value: "relay_only", label: "仅服务端中继" },
+];
+const preferTransportOptions = [
+  { value: "auto", label: "跟随策略(默认)" },
+  { value: "quic", label: "优先 QUIC" },
+  { value: "tcp", label: "优先 TCP" },
+];
 const isWindows = /Windows/i.test(globalThis.navigator?.userAgent || "");
 
 // 分区折叠状态：子网路由、端口映射、STUN 属于高级配置，默认折叠
@@ -698,6 +709,28 @@ const sectionChevronClass = (expanded) =>
             </div>
             <div v-show="sectionExpanded.transport" class="mt-4">
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <div class="mb-2 flex items-center text-sm font-medium text-slate-600 dark:text-slate-300">
+                    传输策略 <ConfigHelp :help="configHelp.transport_profile" />
+                  </div>
+                  <AppSelect
+                    v-model="formData.transport_profile"
+                    :options="transportProfileOptions"
+                    aria-label="传输策略"
+                  />
+                </div>
+                <div>
+                  <div class="mb-2 flex items-center text-sm font-medium text-slate-600 dark:text-slate-300">
+                    传输层覆盖 <ConfigHelp :help="configHelp.prefer_transport" />
+                  </div>
+                  <AppSelect
+                    v-model="formData.prefer_transport"
+                    :options="preferTransportOptions"
+                    aria-label="传输层覆盖"
+                  />
+                </div>
+              </div>
+              <div class="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                 <label :class="toggleLabelClass">
                   <div class="flex-1">
                     <div class="flex items-center text-sm font-medium text-slate-800 dark:text-white">

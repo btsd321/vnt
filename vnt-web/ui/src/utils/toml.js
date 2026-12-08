@@ -14,6 +14,8 @@ export const emptyFormData = () => ({
   dns_explicit: false,
   rtx: false,
   fec: false,
+  transport_profile: "auto",
+  prefer_transport: "auto",
   compress: false,
   no_punch: false,
   no_broadcast: false,
@@ -191,6 +193,12 @@ server = ["tcp://1.2.3.4:29872"]
 # 是否启用 FEC 前向纠错，损失一定带宽来提升网络稳定性(默认 false,设置为true时开启)
 # 开启后可以减少丢包率，损失带宽但是延迟比较稳定，带宽充足时可以使用此功能
 # fec = false
+
+# 传输策略：auto（默认）/ throughput（吞吐优先）/ stability（低抖动优先）/ relay_only（仅服务端中继）
+# transport_profile = "auto"
+
+# 传输层覆盖：auto（默认，跟随传输策略）/ quic / tcp
+# prefer_transport = "auto"
 
 # 是否关闭 P2P 打洞 (默认 false,设置为true时关闭)
 # no_punch = false

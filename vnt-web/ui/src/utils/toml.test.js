@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { emptyFormData, formToToml, parseTomlToForm } from "./toml.js";
 
+test("transport profile values round-trip and defaults are omitted", () => {
+  assert.doesNotMatch(formToToml(emptyFormData()), /transport_profile|prefer_transport/);
+
+  const form = emptyFormData();
+  form.transport_profile = "relay_only";
+  form.prefer_transport = "quic";
+  const toml = formToToml(form);
+  assert.match(toml, /transport_profile = "relay_only"/);
+  assert.match(toml, /prefer_transport = "quic"/);
+
+  const parsed = parseTomlToForm(toml);
+  assert.equal(parsed.transport_profile, "relay_only");
+  assert.equal(parsed.prefer_transport, "quic");
+});
+
 test("DNS addresses work without a separate switch", () => {
   const form = emptyFormData();
   form.dns = ["10.26.0.3", "223.5.5.5"];
