@@ -42,6 +42,8 @@ message RegResponseMsg {
   optional SubscriptionServerProof subscription = 7;
   bytes server_instance_id = 8;
   bool multi_link_supported = 9;
+  optional bool relay_supported = 13;
+  optional uint32 relay_limit_kbps = 14;
 }
 
 enum SubscriptionConfigApplyStatus {

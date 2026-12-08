@@ -697,6 +697,11 @@ impl NetworkManager {
                 reg_response.server_instance_id,
                 reg_response.multi_link_supported,
             );
+            app_state.server_info_collection.set_server_relay_support(
+                server_index as u32,
+                reg_response.relay_supported,
+                reg_response.relay_limit_kbps,
+            );
         }
 
         // Start data handling tasks for all servers

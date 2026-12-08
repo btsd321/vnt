@@ -885,6 +885,11 @@ struct HttpAppInfo {
     compress: Option<bool>,
     encrypt: Option<bool>,
     rtx: Option<bool>,
+    transport_profile: Option<String>,
+    prefer_transport: Option<String>,
+    relay_available: bool,
+    transport_blocked: bool,
+    transport_degraded: bool,
     allow_ikev2: bool,
     allow_wireguard: bool,
     tunnel_listen_addrs: Vec<HttpTunnelListenAddr>,
@@ -901,6 +906,7 @@ struct HttpServerInfo {
     connected: bool,
     server_rtt: Option<u32>,
     server_version: Option<String>,
+    relay_limit_kbps: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -2014,6 +2020,9 @@ async fn get_info(
         let server_node_list = api.server_node_list();
         let nat_info = api.nat_info();
         let network = api.network();
+        let effective = config
+            .as_ref()
+            .map(|config| api.effective_transport(config));
 
         HttpAppInfo {
             name: config
@@ -2041,6 +2050,7 @@ async fn get_info(
                     connected: v.connected,
                     server_rtt: v.rtt,
                     server_version: v.server_version,
+                    relay_limit_kbps: v.relay_limit_kbps,
                 })
                 .collect(),
             nat_type: nat_info.as_ref().map(|v| format!("{:?}", v.nat_type)),
@@ -2056,6 +2066,11 @@ async fn get_info(
             compress: config.as_ref().map(|v| v.compress),
             encrypt: config.as_ref().map(|v| v.password.is_some()),
             rtx: config.as_ref().map(|v| v.rtx),
+            transport_profile: config.as_ref().map(|v| v.transport_profile.to_string()),
+            prefer_transport: config.as_ref().map(|v| v.prefer_transport.to_string()),
+            relay_available: effective.is_none_or(|v| v.relay_available),
+            transport_blocked: effective.is_some_and(|v| v.blocked),
+            transport_degraded: effective.is_some_and(|v| v.degraded),
             allow_ikev2: config.as_ref().is_some_and(|v| v.allow_ikev2),
             allow_wireguard: config.as_ref().is_some_and(|v| v.allow_wireguard),
             tunnel_listen_addrs: api

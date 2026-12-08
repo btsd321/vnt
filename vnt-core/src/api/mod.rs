@@ -6,6 +6,7 @@ use crate::nat::NetInput;
 use crate::protocol::control_message::{
     ClientSimpleInfo, SubscriptionConfigAck, SubscriptionConfigEnvelope,
 };
+use crate::transport_profile::{EffectiveTransport, RelayAvailability};
 use crate::tunnel_core::p2p::route_table::Route;
 use crate::tunnel_core::server::rpc::ServerRPC;
 use anyhow::Context;
@@ -90,6 +91,18 @@ impl VntApi {
     }
     pub fn server_node_rtt(&self, ip: &Ipv4Addr) -> Option<u32> {
         self.app_state.server_info_collection.get_server_rtt(ip)
+    }
+    /// 所有已连接服务端的中继可用性聚合。
+    pub fn relay_availability(&self) -> RelayAvailability {
+        self.app_state.server_info_collection.relay_availability()
+    }
+    /// 结合本地偏好与服务端策略得到生效传输策略。
+    pub fn effective_transport(&self, config: &Config) -> EffectiveTransport {
+        EffectiveTransport::resolve(
+            config.transport_profile,
+            config.prefer_transport,
+            self.relay_availability(),
+        )
     }
     /// 获取网络配置
     pub fn network(&self) -> Option<NetworkAddr> {

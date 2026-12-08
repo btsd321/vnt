@@ -457,6 +457,10 @@ pub struct ServerNodeInfo {
     pub server_version: Option<String>,
     pub server_instance_id: Vec<u8>,
     pub multi_link_supported: bool,
+    /// 服务端是否允许其中继转发；旧服务端未下发时为 `None`。
+    pub relay_supported: Option<bool>,
+    /// 服务端通告的中继带宽上限（kbps），未下发时为 `None`。
+    pub relay_limit_kbps: Option<u32>,
     pub subnet_sync_supported: bool,
     pub subnet_snapshot_hash: Vec<u8>,
     pub subnet_nodes: HashMap<Ipv4Addr, Vec<Ipv4Net>>,
@@ -755,6 +759,46 @@ impl ServerInfoCollection {
             v.multi_link_supported = supported;
         }
     }
+    pub fn set_server_relay_support(
+        &self,
+        server_id: u32,
+        supported: Option<bool>,
+        limit_kbps: Option<u32>,
+    ) {
+        if let Some(v) = self.server_node_map.write().get_mut(&server_id) {
+            v.relay_supported = supported;
+            v.relay_limit_kbps = limit_kbps;
+        }
+    }
+    /// 聚合所有已连接服务端的中继能力：
+    /// - 任一在线服务端允许 → `Allowed`；
+    /// - 否则任一在线服务端明确禁止 → `Denied`；
+    /// - 所有在线服务端都未下发 → `Unknown`（按可用处理，兼容旧服务端）；
+    /// - 没有在线服务端 → `Denied`（中继事实上不可用）。
+    pub fn relay_availability(&self) -> crate::transport_profile::RelayAvailability {
+        use crate::transport_profile::RelayAvailability;
+        let map = self.server_node_map.read();
+        let mut connected = 0;
+        let mut any_supported = false;
+        let mut any_denied = false;
+        for server in map.values().filter(|server| server.connected) {
+            connected += 1;
+            match server.relay_supported {
+                Some(true) => any_supported = true,
+                Some(false) => any_denied = true,
+                None => {}
+            }
+        }
+        if connected == 0 {
+            RelayAvailability::Denied
+        } else if any_supported {
+            RelayAvailability::Allowed
+        } else if any_denied {
+            RelayAvailability::Denied
+        } else {
+            RelayAvailability::Unknown
+        }
+    }
     pub fn server_instance_id(&self, server_id: u32) -> Option<Vec<u8>> {
         self.server_node_map
             .read()
@@ -795,6 +839,8 @@ impl ServerInfoCollection {
             server_node.disconnected_time = None;
             server_node.server_instance_id.clear();
             server_node.multi_link_supported = false;
+            server_node.relay_supported = None;
+            server_node.relay_limit_kbps = None;
             server_node.subnet_sync_supported = false;
             server_node.subnet_snapshot_hash.clear();
             server_node.subnet_nodes.clear();
@@ -1369,5 +1415,38 @@ impl AppState {
         }
         info.local_ipv4s.retain(|ip| !self.network_contains(ip));
         info
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ServerInfoCollection;
+    use crate::transport_profile::RelayAvailability;
+
+    #[test]
+    fn relay_availability_aggregates_connected_servers() {
+        let collection = ServerInfoCollection::default();
+        collection.update_server(vec![
+            (1, "tcp://127.0.0.1:1".parse().unwrap()),
+            (2, "tcp://127.0.0.1:2".parse().unwrap()),
+        ]);
+        assert_eq!(collection.relay_availability(), RelayAvailability::Denied);
+
+        collection.set_server_connected(1, true);
+        collection.set_server_relay_support(1, Some(false), None);
+        assert_eq!(collection.relay_availability(), RelayAvailability::Denied);
+
+        collection.set_server_connected(2, true);
+        collection.set_server_relay_support(2, Some(true), Some(2048));
+        assert_eq!(collection.relay_availability(), RelayAvailability::Allowed);
+
+        collection.set_server_connected(2, false);
+        assert_eq!(collection.relay_availability(), RelayAvailability::Denied);
+
+        collection.set_server_relay_support(1, None, None);
+        assert_eq!(collection.relay_availability(), RelayAvailability::Unknown);
+
+        collection.set_server_connected(1, false);
+        assert_eq!(collection.relay_availability(), RelayAvailability::Denied);
     }
 }

@@ -475,6 +475,10 @@ impl ServerTurnManager {
                                 reg.server_instance_id.clone(),
                                 reg.multi_link_supported,
                             );
+                            data_handler.set_server_relay_support(
+                                reg.relay_supported,
+                                reg.relay_limit_kbps,
+                            );
                             let Some(_current_network) = data_handler.network_addr() else {
                                 log::error!("客户端当前虚拟网络状态不存在，5秒后重试");
                                 self.disconnect();
@@ -716,6 +720,8 @@ mod tests {
             subscription: None,
             server_instance_id: vec![2; 32],
             multi_link_supported: true,
+            relay_supported: Some(true),
+            relay_limit_kbps: None,
         })
     }
 

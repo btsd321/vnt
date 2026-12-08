@@ -142,6 +142,8 @@ pub struct RegResponseMsg {
     pub subscription: Option<SubscriptionServerProof>,
     pub server_instance_id: Vec<u8>,
     pub multi_link_supported: bool,
+    pub relay_supported: Option<bool>,
+    pub relay_limit_kbps: Option<u32>,
 }
 impl RegResponseMsg {
     pub fn from(msg: proto::RegResponseMsg) -> anyhow::Result<Self> {
@@ -159,6 +161,8 @@ impl RegResponseMsg {
             subscription: msg.subscription.map(SubscriptionServerProof::from),
             server_instance_id: msg.server_instance_id,
             multi_link_supported: msg.multi_link_supported,
+            relay_supported: msg.relay_supported,
+            relay_limit_kbps: msg.relay_limit_kbps,
         })
     }
     pub fn to(self) -> proto::RegResponseMsg {
@@ -173,6 +177,8 @@ impl RegResponseMsg {
             subscription: self.subscription.map(SubscriptionServerProof::to),
             server_instance_id: self.server_instance_id,
             multi_link_supported: self.multi_link_supported,
+            relay_supported: self.relay_supported,
+            relay_limit_kbps: self.relay_limit_kbps,
         }
     }
 }
@@ -807,6 +813,8 @@ mod tests {
             subscription: None,
             server_instance_id: vec![2; 32],
             multi_link_supported: true,
+            relay_supported: Some(true),
+            relay_limit_kbps: Some(2048),
         })
         .encode();
         let ResponseMessage::Reg(response) = ResponseMessage::from_slice(encoded.as_ref()).unwrap()
@@ -816,6 +824,8 @@ mod tests {
         assert!(response.subnet_sync_supported);
         assert_eq!(response.server_instance_id, vec![2; 32]);
         assert!(response.multi_link_supported);
+        assert_eq!(response.relay_supported, Some(true));
+        assert_eq!(response.relay_limit_kbps, Some(2048));
 
         let encoded = proto::SubnetSyncResponse {
             snapshot_hash: vec![1, 2, 3],

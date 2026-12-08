@@ -566,6 +566,10 @@ impl ServerTurnInboundHandler {
         self.server_info
             .set_server_identity(self.server_id, instance_id, supported);
     }
+    pub fn set_server_relay_support(&self, supported: Option<bool>, limit_kbps: Option<u32>) {
+        self.server_info
+            .set_server_relay_support(self.server_id, supported, limit_kbps);
+    }
     pub fn set_subnet_sync_supported(&self, supported: bool) {
         self.server_info
             .set_subnet_sync_supported(self.server_id, supported);
