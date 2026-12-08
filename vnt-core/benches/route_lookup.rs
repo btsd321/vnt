@@ -49,7 +49,13 @@ fn route_lookup(c: &mut Criterion) {
         }
         let ingress = relay_peers[0].1;
         group.bench_with_input(BenchmarkId::new("exclude", count), &count, |b, _| {
-            b.iter(|| relay_table.get_route_by_id_excluding(black_box(&target), Some(&ingress)))
+            b.iter(|| {
+                relay_table.get_route_by_id_excluding_with(
+                    black_box(&target),
+                    Some(&ingress),
+                    None,
+                )
+            })
         });
 
         let (suppressed_table, suppressed_peers) = direct_table(count.max(2));

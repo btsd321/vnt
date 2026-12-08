@@ -98,12 +98,14 @@ impl P2pOutbound {
         }
         Ok(())
     }
-    pub fn get_route_by_id_excluding(
+    pub fn get_route_by_id_excluding_with(
         &self,
         id: &Ipv4Addr,
         exclude: Option<&RouteKey>,
+        preferred: Option<Protocol>,
     ) -> Option<Route> {
-        self.route_table.get_route_by_id_excluding(id, exclude)
+        self.route_table
+            .get_route_by_id_excluding_with(id, exclude, preferred)
     }
     pub fn get_direct_route_to_peer(
         &self,

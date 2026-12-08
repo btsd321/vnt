@@ -155,14 +155,14 @@ impl RouteTable {
             .ok_or_else(|| anyhow::anyhow!("route not found for {}", id))
     }
 
-    /// Gets the best usable route while excluding the physical ingress route
-    /// and every RouteKey owned by the same upstream node.
-    pub fn get_route_by_id_excluding(
+    /// 优先选择指定传输协议的路由；没有匹配协议时回退到最佳可用路由。
+    pub fn get_route_by_id_excluding_with(
         &self,
         id: &Ipv4Addr,
         exclude: Option<&RouteKey>,
+        preferred: Option<Protocol>,
     ) -> Option<Route> {
-        self.inner.get_by_id(id, exclude)
+        self.inner.get_by_id_preferred(id, exclude, preferred)
     }
 
     pub fn get_direct_route_to_peer(
@@ -447,23 +447,39 @@ impl RouteTable {
 
 impl RouteTableInner {
     fn get_by_id(&self, id: &Ipv4Addr, exclude: Option<&RouteKey>) -> Option<Route> {
+        self.get_by_id_preferred(id, exclude, None)
+    }
+
+    fn get_by_id_preferred(
+        &self,
+        id: &Ipv4Addr,
+        exclude: Option<&RouteKey>,
+        preferred: Option<Protocol>,
+    ) -> Option<Route> {
         let now = Instant::now();
         let state = self.state.read();
         let excluded_owner = exclude.and_then(|key| state.route_key_owner.get(key).copied());
         let list = state.route_table.get(id)?;
-        list.iter()
-            .find(|route| {
-                let key = route.route_key();
-                if exclude == Some(&key) {
-                    return false;
-                }
-                let owner = state.route_key_owner.get(&key).copied();
-                if owner.is_some() && owner == excluded_owner {
-                    return false;
-                }
-                owner.is_none_or(|next_hop| !is_suppressed(&state, *id, next_hop, now))
-            })
-            .copied()
+        let mut fallback = None;
+        for route in list.iter().filter(|route| {
+            let key = route.route_key();
+            if exclude == Some(&key) {
+                return false;
+            }
+            let owner = state.route_key_owner.get(&key).copied();
+            if owner.is_some() && owner == excluded_owner {
+                return false;
+            }
+            owner.is_none_or(|next_hop| !is_suppressed(&state, *id, next_hop, now))
+        }) {
+            if preferred.is_none_or(|protocol| route.route_key().protocol() == protocol) {
+                return Some(*route);
+            }
+            if fallback.is_none() {
+                fallback = Some(*route);
+            }
+        }
+        fallback
     }
 
     fn direct_route_to_peer(
@@ -1406,6 +1422,58 @@ mod tests {
         let missing = table.missing_punch_policies(&target, &configured);
         assert!(!missing.is_match(PunchPolicy::IPv4Tcp));
         assert!(!missing.is_match(PunchPolicy::IPv4Udp));
+    }
+
+    #[test]
+    fn preferred_protocol_route_selection_falls_back_to_best_available() {
+        let table = RouteTable::new();
+        let target = Ipv4Addr::new(10, 0, 0, 2);
+        let tcp = RouteKey::new(
+            Protocol::TCP,
+            "127.0.0.1:2010".parse().unwrap(),
+            "127.0.0.1:3010".parse().unwrap(),
+        );
+        let udp = RouteKey::new(
+            Protocol::UDP,
+            "127.0.0.1:2011".parse().unwrap(),
+            "127.0.0.1:3011".parse().unwrap(),
+        );
+        table.add_owner_route(target, tcp);
+        table.add_owner_route(target, udp);
+
+        let route = table
+            .get_route_by_id_excluding_with(&target, None, Some(Protocol::UDP))
+            .unwrap();
+        assert_eq!(route.route_key().protocol(), Protocol::UDP);
+        let route = table
+            .get_route_by_id_excluding_with(&target, None, Some(Protocol::TCP))
+            .unwrap();
+        assert_eq!(route.route_key().protocol(), Protocol::TCP);
+
+        let only_tcp = RouteTable::new();
+        only_tcp.add_owner_route(target, tcp);
+        let route = only_tcp
+            .get_route_by_id_excluding_with(&target, None, Some(Protocol::UDP))
+            .unwrap();
+        assert_eq!(route.route_key().protocol(), Protocol::TCP);
+
+        let excluded = RouteTable::new();
+        let relay_tcp = RouteKey::new(
+            Protocol::TCP,
+            "127.0.0.1:2020".parse().unwrap(),
+            "127.0.0.1:3020".parse().unwrap(),
+        );
+        let relay_udp = RouteKey::new(
+            Protocol::UDP,
+            "127.0.0.1:2021".parse().unwrap(),
+            "127.0.0.1:3021".parse().unwrap(),
+        );
+        excluded.add_gossip_relay_route(target, Route::from_default_rt(relay_udp, 2));
+        excluded.add_gossip_relay_route(target, Route::from_default_rt(relay_tcp, 2));
+        let route = excluded
+            .get_route_by_id_excluding_with(&target, Some(&relay_udp), Some(Protocol::UDP))
+            .unwrap();
+        assert_eq!(route.route_key().protocol(), Protocol::TCP);
     }
 
     #[test]

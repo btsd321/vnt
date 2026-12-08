@@ -85,14 +85,14 @@ export const configHelp = {
   transport_profile: {
     param: "transport_profile",
     summary: "选择链路与传输的总体偏好。",
-    usage: "auto 保持现有行为；throughput 只用 UDP 打洞（会覆盖 punch_model 中仅允许 TCP 的规则）以避免 TCP-in-TCP，直连不可用时回退中继，中继也不可用则无法连通；stability 优先服务端中继，中继不可用时回退；relay_only 只允许服务端中继，中继不可用时严格失败而不回退直连。",
+    usage: "auto 保持现有行为；throughput 只打 UDP 洞（除非 prefer_transport 显式覆盖）以避免 TCP-in-TCP，直连不可用时回退中继，中继也不可用则无法连通；stability 优先服务端中继，中继不可用时回退；relay_only 只允许服务端中继，中继不可用时严格失败而不回退直连。",
     format: "auto / throughput / stability / relay_only；默认 auto。",
     example: 'transport_profile = "throughput"',
   },
   prefer_transport: {
     param: "prefer_transport",
-    summary: "传输层覆盖项，预留给后续版本。",
-    usage: "当前只做配置保存与校验，尚不改变传输选择；auto 表示跟随 transport_profile。",
+    summary: "覆盖打洞与直连路由的传输协议偏好。",
+    usage: "quic 只打 UDP 洞并优先 UDP 路由；tcp 只打 TCP 洞并优先 TCP 路由；auto 跟随 transport_profile。显式的 quic/tcp 优先于 transport_profile 的默认值；该偏好会与 punch_model（含对端规则）取交集，若规则只允许另一协议，则该目标不再打洞并回退既有路由/中继。",
     format: "auto / quic / tcp；默认 auto。",
     example: 'prefer_transport = "quic"',
   },

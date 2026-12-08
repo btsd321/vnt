@@ -109,6 +109,28 @@ impl Display for PreferTransport {
     }
 }
 
+/// 结合 `transport_profile` 与 `prefer_transport` 后真正用于选路的传输偏好。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransportPreference {
+    Auto,
+    Udp,
+    Tcp,
+}
+
+pub(crate) fn transport_preference(
+    profile: TransportProfile,
+    prefer: PreferTransport,
+) -> TransportPreference {
+    match prefer {
+        PreferTransport::Quic => TransportPreference::Udp,
+        PreferTransport::Tcp => TransportPreference::Tcp,
+        PreferTransport::Auto => match profile {
+            TransportProfile::Throughput => TransportPreference::Udp,
+            _ => TransportPreference::Auto,
+        },
+    }
+}
+
 /// 服务端是否允许使用其中继转发。`Unknown` 来自旧服务端或尚未注册完成，
 /// 按可用处理以保持向后兼容。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -226,6 +248,27 @@ mod tests {
                 effective.degraded,
                 profile == TransportProfile::Stability,
                 "{profile}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefer_transport_overrides_profile_default() {
+        use TransportPreference as P;
+        for (profile, prefer, expected) in [
+            (TransportProfile::Auto, PreferTransport::Auto, P::Auto),
+            (TransportProfile::Throughput, PreferTransport::Auto, P::Udp),
+            (TransportProfile::Stability, PreferTransport::Auto, P::Auto),
+            (TransportProfile::RelayOnly, PreferTransport::Auto, P::Auto),
+            (TransportProfile::Auto, PreferTransport::Quic, P::Udp),
+            (TransportProfile::Stability, PreferTransport::Quic, P::Udp),
+            (TransportProfile::Throughput, PreferTransport::Tcp, P::Tcp),
+            (TransportProfile::RelayOnly, PreferTransport::Tcp, P::Tcp),
+        ] {
+            assert_eq!(
+                transport_preference(profile, prefer),
+                expected,
+                "{profile:?} {prefer:?}"
             );
         }
     }

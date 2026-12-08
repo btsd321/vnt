@@ -9,7 +9,8 @@ use crate::protocol::ip_packet_protocol::{HEAD_LENGTH, MsgType, NetPacket};
 use crate::protocol::transmission::TransmissionBytes;
 use crate::runtime_config::RuntimePolicyStore;
 use crate::transport_profile::{
-    EffectiveTransport, PreferTransport, RelayAvailability, TransportProfile,
+    EffectiveTransport, PreferTransport, RelayAvailability, TransportPreference, TransportProfile,
+    transport_preference,
 };
 use crate::tunnel_core::p2p::outbound::P2pOutbound;
 use crate::tunnel_core::p2p::route_table::Route;
@@ -19,7 +20,7 @@ use bytes::Bytes;
 use parking_lot::Mutex;
 use pnet_packet::ipv4::Ipv4Packet;
 use prost::Message;
-use rustp2p_core::route_table::RouteKey;
+use rustp2p_core::route_table::{Protocol, RouteKey};
 use std::collections::{HashMap, HashSet};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -108,6 +109,18 @@ fn relay_decision(profile: TransportProfile, availability: RelayAvailability) ->
         RelayDecision::ForceServer
     } else {
         RelayDecision::Auto
+    }
+}
+
+/// 解析选路协议偏好；`auto` 跟随 `transport_profile`（throughput → UDP）。
+fn preferred_route_protocol(
+    profile: TransportProfile,
+    prefer: PreferTransport,
+) -> Option<Protocol> {
+    match transport_preference(profile, prefer) {
+        TransportPreference::Udp => Some(Protocol::UDP),
+        TransportPreference::Tcp => Some(Protocol::TCP),
+        TransportPreference::Auto => None,
     }
 }
 
@@ -203,12 +216,16 @@ impl BasicOutbound {
             return Ok(false);
         }
         let preferred = preferred_turn(net, &policy.turn, &dest);
+        let preferred_protocol = preferred_route_protocol(
+            policy.transport_profile,
+            policy.prefer_transport,
+        );
         let selected_p2p = self.p2p_outbound.as_ref().and_then(|p2p| match preferred {
             Some(PreferredTurn::Peer(turn_ip)) => {
                 p2p.get_direct_route_to_peer(dest, turn_ip, exclude)
             }
             Some(PreferredTurn::Server) => None,
-            None => p2p.get_route_by_id_excluding(&dest, exclude),
+            None => p2p.get_route_by_id_excluding_with(&dest, exclude, preferred_protocol),
         });
 
         let packet = packet.into_bytes();

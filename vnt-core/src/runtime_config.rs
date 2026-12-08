@@ -30,6 +30,7 @@ pub(crate) struct RuntimePolicy {
     #[cfg(feature = "quic")]
     pub rtx: bool,
     pub transport_profile: crate::transport_profile::TransportProfile,
+    pub prefer_transport: crate::transport_profile::PreferTransport,
     pub udp_stun: Arc<Vec<String>>,
     pub tcp_stun: Arc<Vec<String>>,
 }
@@ -63,6 +64,7 @@ impl RuntimePolicy {
             #[cfg(feature = "quic")]
             rtx: config.rtx,
             transport_profile: config.transport_profile,
+            prefer_transport: config.prefer_transport,
             udp_stun: Arc::new(config.udp_stun.clone()),
             tcp_stun: Arc::new(config.tcp_stun.clone()),
         }

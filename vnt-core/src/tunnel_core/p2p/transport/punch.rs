@@ -8,7 +8,7 @@ use crate::protocol::client_message::{
 use crate::protocol::ip_packet_protocol::{HEAD_LENGTH, MsgType, NetPacket};
 use crate::protocol::transmission::TransmissionBytes;
 use crate::runtime_config::RuntimePolicyStore;
-use crate::transport_profile::TransportProfile;
+use crate::transport_profile::{TransportPreference, transport_preference};
 use crate::tunnel_core::outbound::BasicOutbound;
 use crate::tunnel_core::p2p::node_info::NodeInfoMap;
 use crate::tunnel_core::p2p::route_table::RouteTable;
@@ -83,12 +83,16 @@ pub async fn punch_task(
                 && allow_punch(&ctx.policy.load().turn, dest_ip)
                 && ctx.punch_backoff.should_punch(*dest_ip)
         });
+        let preference = {
+            let policy = ctx.policy.load();
+            transport_preference(policy.transport_profile, policy.prefer_transport)
+        };
         let mut list = list
             .into_iter()
             .filter_map(|dest_ip| {
                 let mut punch_info = (ctx.punch_info_getter)(dest_ip)?;
                 let missing = filter_punch_policies(
-                    ctx.policy.load().transport_profile,
+                    preference,
                     route_table.missing_punch_policies(&dest_ip, &punch_info.punch_model),
                 );
                 if !has_any_punch_policy(&missing) {
@@ -168,7 +172,7 @@ impl NatPuncher {
         let Some((punch_model, effective_policies)) =
             self.effective_punch_model(dest_ip, &punch_info)
         else {
-            log::debug!("skip punch to {dest_ip}: punch model intersection is empty");
+            log::debug!("skip punch to {dest_ip}: no punch policy after intersection/preference filter");
             return Ok(None);
         };
         let Some(permit) = self.limiter.try_acquire() else {
@@ -205,7 +209,7 @@ impl NatPuncher {
             return Ok(());
         }
         let Some((punch_model, _)) = self.effective_punch_model(dest_ip, &punch_info) else {
-            log::debug!("skip punch to {dest_ip}: punch model intersection is empty");
+            log::debug!("skip punch to {dest_ip}: no punch policy after intersection/preference filter");
             return Ok(());
         };
         let Some(permit) = self.limiter.try_acquire() else {
@@ -226,7 +230,11 @@ impl NatPuncher {
         let policy = self.policy.load();
         let (model, policies) =
             effective_punch_model(&policy.punch_model, dest_ip, punch_info.punch_model.clone())?;
-        apply_transport_profile(model, policies, policy.transport_profile)
+        apply_transport_preference(
+            model,
+            policies,
+            transport_preference(policy.transport_profile, policy.prefer_transport),
+        )
     }
     fn spawn_punch(
         &self,
@@ -319,6 +327,10 @@ pub async fn gossip_punch_task(
         let mut candidates = ctx.node_info_map.list();
         candidates.shuffle(&mut rand::rng());
         candidates.truncate(5);
+        let preference = {
+            let policy = ctx.policy.load();
+            transport_preference(policy.transport_profile, policy.prefer_transport)
+        };
         for node in candidates {
             let dest_ip = node.ip;
             if !is_other_peer(src_ip, dest_ip)
@@ -331,7 +343,7 @@ pub async fn gossip_punch_task(
                 continue;
             };
             let missing = filter_punch_policies(
-                ctx.policy.load().transport_profile,
+                preference,
                 route_table.missing_punch_policies(&dest_ip, &self_info.punch_model),
             );
             if !has_any_punch_policy(&missing) {
@@ -369,29 +381,37 @@ fn effective_punch_model(
         .then(|| (local_model & peer_model, effective_policies))
 }
 
-/// 按传输策略裁剪打洞方式：`throughput` 只保留 UDP，避免 TCP-in-TCP。
-fn filter_punch_policies(profile: TransportProfile, policies: PunchPolicySet) -> PunchPolicySet {
-    if profile == TransportProfile::Throughput {
-        udp_only_policies(&policies)
-    } else {
-        policies
+/// 按传输偏好裁剪打洞方式：UDP 只留 UDP、TCP 只留 TCP，避免双层重传或强制所需协议。
+fn filter_punch_policies(
+    preference: TransportPreference,
+    policies: PunchPolicySet,
+) -> PunchPolicySet {
+    match preference {
+        TransportPreference::Auto => policies,
+        TransportPreference::Udp => udp_only_policies(&policies),
+        TransportPreference::Tcp => tcp_only_policies(&policies),
     }
 }
 
 /// 返回裁剪后的打洞模型与策略。`PunchModel` 是策略集合的合取，
 /// 不能从 `empty()` 逐个 `and` 构造，否则会得到“不允许任何策略”的模型；
-/// 这里用 `&` 生成只允许 UDP 的交集模型。
-fn apply_transport_profile(
+/// 这里用 `&` 生成只允许目标协议的交集模型。
+/// 与路由选择不同：不会为非偏好协议新建直连；交集为空时返回 `None`，
+/// 目标继续使用既有路由或中继。
+fn apply_transport_preference(
     model: PunchModel,
     policies: PunchPolicySet,
-    profile: TransportProfile,
+    preference: TransportPreference,
 ) -> Option<(PunchModel, PunchPolicySet)> {
-    if profile != TransportProfile::Throughput {
+    if preference == TransportPreference::Auto {
         return Some((model, policies));
     }
-    let udp_only = udp_only_policies(&policies);
-    has_any_punch_policy(&udp_only)
-        .then(|| (udp_only.clone() & PunchPolicySet::all(), udp_only))
+    let filtered = filter_punch_policies(preference, policies);
+    if !has_any_punch_policy(&filtered) {
+        log::debug!("prefer_transport 过滤后没有可用打洞策略");
+        return None;
+    }
+    Some((filtered.clone() & PunchPolicySet::all(), filtered))
 }
 
 fn intersect_punch_policies(left: &PunchPolicySet, right: &PunchPolicySet) -> PunchPolicySet {
@@ -421,6 +441,16 @@ fn udp_only_policies(policies: &PunchPolicySet) -> PunchPolicySet {
     udp_only
 }
 
+fn tcp_only_policies(policies: &PunchPolicySet) -> PunchPolicySet {
+    let mut tcp_only = PunchPolicySet::empty();
+    for policy in [PunchPolicy::IPv4Tcp, PunchPolicy::IPv6Tcp] {
+        if policies.is_match(policy) {
+            tcp_only.or(policy);
+        }
+    }
+    tcp_only
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,23 +468,36 @@ mod tests {
     }
 
     #[test]
-    fn throughput_profile_rebuilds_a_udp_only_punch_model() {
+    fn transport_preference_rebuilds_punch_model() {
         let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp;
         let model = mixed.clone() & PunchPolicySet::all();
         let (model, policies) =
-            apply_transport_profile(model, mixed, TransportProfile::Throughput).unwrap();
+            apply_transport_preference(model, mixed, TransportPreference::Udp).unwrap();
         assert!(policies.is_match(PunchPolicy::IPv4Udp));
         assert!(!policies.is_match(PunchPolicy::IPv4Tcp));
         assert!(model.is_match(PunchPolicy::IPv4Udp));
         assert!(!model.is_match(PunchPolicy::IPv4Tcp));
 
+        let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp;
+        let model = mixed.clone() & PunchPolicySet::all();
+        let (model, policies) =
+            apply_transport_preference(model, mixed, TransportPreference::Tcp).unwrap();
+        assert!(policies.is_match(PunchPolicy::IPv4Tcp));
+        assert!(!policies.is_match(PunchPolicy::IPv4Udp));
+        assert!(model.is_match(PunchPolicy::IPv4Tcp));
+        assert!(!model.is_match(PunchPolicy::IPv4Udp));
+
         let tcp_only = PunchPolicy::IPv4Tcp | PunchPolicy::IPv6Tcp;
         let model = tcp_only.clone() & PunchPolicySet::all();
-        assert!(apply_transport_profile(model, tcp_only, TransportProfile::Throughput).is_none());
+        assert!(apply_transport_preference(model, tcp_only, TransportPreference::Udp).is_none());
+
+        let udp_only = PunchPolicy::IPv4Udp | PunchPolicy::IPv6Udp;
+        let model = udp_only.clone() & PunchPolicySet::all();
+        assert!(apply_transport_preference(model, udp_only, TransportPreference::Tcp).is_none());
 
         let mixed = PunchPolicy::IPv4Tcp | PunchPolicy::IPv4Udp;
         let model = mixed.clone() & PunchPolicySet::all();
-        let (model, _) = apply_transport_profile(model, mixed, TransportProfile::Auto).unwrap();
+        let (model, _) = apply_transport_preference(model, mixed, TransportPreference::Auto).unwrap();
         assert!(model.is_match(PunchPolicy::IPv4Tcp));
     }
 
