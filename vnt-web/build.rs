@@ -67,8 +67,7 @@ fn ensure_static_assets(ui_dir: &Path, static_dir: &Path, workspace_root: &Path)
             "未找到 pnpm 且 vnt-web/static 没有前端产物。\n\
              请安装 Node.js 与 pnpm 后重新构建（cargo 会自动完成前端构建），\n\
              或从发布包中获取 static 目录放入 vnt-web/。",
-        )
-        .into());
+        ));
     };
 
     if !ui_dir.join("node_modules").is_dir() {
